@@ -31,6 +31,31 @@ h1 { font-size: 20px; color: #ffa040; letter-spacing: 3px; font-weight: normal; 
 #pbar { width: 180px; height: 3px; background: #1c1c1c; border-radius: 2px; margin-bottom: 5px; }
 #pfill { height: 100%; background: linear-gradient(to right, #ffa040, #ff3300); border-radius: 2px; width: 0; transition: width 0.3s; }
 #ptext { font-size: 11px; color: #666; }
+#chat {
+  position: fixed; bottom: 70px; left: 16px;
+  width: 260px; z-index: 10; pointer-events: all;
+}
+#chat-log {
+  max-height: 160px; overflow-y: auto;
+  display: flex; flex-direction: column; gap: 3px;
+  margin-bottom: 6px; scrollbar-width: none;
+}
+#chat-log::-webkit-scrollbar { display: none; }
+.chat-msg {
+  background: rgba(0,0,0,0.5); padding: 4px 8px;
+  border-radius: 3px; font-size: 12px; color: #bbb;
+  word-break: break-all; line-height: 1.5;
+}
+.chat-msg .who { color: #ffa040; font-weight: bold; margin-right: 5px; }
+.chat-msg.mine .who { color: #88ccff; }
+#chat-input {
+  width: 100%; background: rgba(0,0,0,0.55);
+  border: 1px solid #333; color: #ccc;
+  padding: 6px 10px; border-radius: 3px;
+  font-size: 12px; outline: none; font-family: inherit;
+}
+#chat-input:focus { border-color: #ffa04066; }
+#chat-input::placeholder { color: #555; }
 </style>
 </head>
 <body>
@@ -45,6 +70,10 @@ h1 { font-size: 20px; color: #ffa040; letter-spacing: 3px; font-weight: normal; 
   </div>
 </div>
 <div id="conn">연결 중...</div>
+<div id="chat">
+  <div id="chat-log"></div>
+  <input type="text" id="chat-input" placeholder="Enter → 채팅" maxlength="80" autocomplete="off">
+</div>
 <div id="progress-wrap">
   <div id="pbar"><div id="pfill"></div></div>
   <div id="ptext">0% 소모됨</div>
@@ -305,46 +334,91 @@ function makePlayer(px, pz, ry) {
 }
 
 // ─── 연기 파티클 ──────────────────────────────────────────
-const MAX_SMOKE = 1200;
+// 연기 텍스처: 중심이 불투명하고 가장자리로 갈수록 투명한 원형
+function makeSmokeTex() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 64;
+  const ctx = c.getContext('2d');
+  const g = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
+  g.addColorStop(0,   'rgba(220,220,220,1)');
+  g.addColorStop(0.4, 'rgba(200,200,200,0.6)');
+  g.addColorStop(1,   'rgba(180,180,180,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 64, 64);
+  return new THREE.CanvasTexture(c);
+}
+
+const MAX_SMOKE = 600;
 const smokePositions = new Float32Array(MAX_SMOKE * 3);
+// 초기값 전부 화면 밖으로
+for (let i = 0; i < MAX_SMOKE; i++) smokePositions[i * 3 + 1] = -50;
+
 const smokeGeo = new THREE.BufferGeometry();
 smokeGeo.setAttribute('position', new THREE.BufferAttribute(smokePositions, 3));
-const smokePoints = new THREE.Points(smokeGeo, new THREE.PointsMaterial({
-  color: 0xbbbbbb, size: 0.10, transparent: true, opacity: 0.22,
-  sizeAttenuation: true, depthWrite: false,
-}));
+const smokeMat = new THREE.PointsMaterial({
+  map: makeSmokeTex(),
+  size: 0.45,
+  transparent: true,
+  opacity: 0.55,
+  alphaTest: 0.01,
+  depthWrite: false,
+  sizeAttenuation: true,
+});
+const smokePoints = new THREE.Points(smokeGeo, smokeMat);
 scene.add(smokePoints);
 const smokeList = [];
 
 function spawnSmoke(wx, wy, wz, count) {
   for (let i = 0; i < count; i++) {
     smokeList.push({
-      x: wx + (Math.random() - 0.5) * 0.05, y: wy + (Math.random() - 0.5) * 0.02,
-      z: wz + (Math.random() - 0.5) * 0.05,
-      vx: (Math.random() - 0.5) * 0.005, vy: Math.random() * 0.010 + 0.004,
-      vz: (Math.random() - 0.5) * 0.005,
-      life: 1.0, decay: 0.0015 + Math.random() * 0.0015,
+      x: wx + (Math.random() - 0.5) * 0.08,
+      y: wy,
+      z: wz + (Math.random() - 0.5) * 0.08,
+      vx: (Math.random() - 0.5) * 0.006,
+      vy: 0.006 + Math.random() * 0.008,
+      vz: (Math.random() - 0.5) * 0.006,
+      life: 1.0,
+      decay: 0.003 + Math.random() * 0.002,
     });
   }
 }
 
+function smokeFromPlayer(count) {
+  if (!myPlayer) return;
+  // cig.cg는 플레이어 로컬 (0, 0.86, 0.52)에 rotation.y=PI/2로 붙어있고
+  // ember는 cig.cg 로컬 x=burnX → 플레이어 로컬 z축 방향으로 투영됨
+  // 플레이어 회전(θ)까지 반영해 ember 월드 좌표를 직접 계산
+  const burnX = TIP_X + myBp * PAPER_LEN;
+  const dist = 0.52 - burnX;
+  const θ = myPlayer.rotation.y;
+  spawnSmoke(
+    myPlayer.position.x + dist * Math.sin(θ),
+    0.86,
+    myPlayer.position.z + dist * Math.cos(θ),
+    count
+  );
+}
+
 function updateSmoke() {
-  const t = Date.now() / 900;
+  const t = Date.now() / 1200;
   for (let i = smokeList.length - 1; i >= 0; i--) {
     const p = smokeList[i];
-    p.x += p.vx + Math.sin(t + p.y * 3) * 0.0015;
+    p.x += p.vx + Math.sin(t + p.y * 2) * 0.002;
     p.y += p.vy;
-    p.z += p.vz + Math.cos(t * 0.7 + p.y * 2.5) * 0.0015;
-    p.vy *= 0.996; p.life -= p.decay;
-    if (p.life <= 0) smokeList.splice(i, 1);
+    p.z += p.vz + Math.cos(t * 0.8 + p.y * 2) * 0.002;
+    p.vy *= 0.995;
+    p.life -= p.decay;
+    if (p.life <= 0) { smokeList.splice(i, 1); continue; }
   }
-  const count = Math.min(smokeList.length, MAX_SMOKE);
+  const active = Math.min(smokeList.length, MAX_SMOKE);
   for (let i = 0; i < MAX_SMOKE; i++) {
-    if (i < count) {
-      smokePositions[i*3] = smokeList[i].x;
+    if (i < active) {
+      smokePositions[i*3]   = smokeList[i].x;
       smokePositions[i*3+1] = smokeList[i].y;
       smokePositions[i*3+2] = smokeList[i].z;
-    } else { smokePositions[i*3+1] = -20; }
+    } else {
+      smokePositions[i*3+1] = -50;
+    }
   }
   smokeGeo.attributes.position.needsUpdate = true;
 }
@@ -393,95 +467,90 @@ function updateAshDrop() {
 let myId = null;
 let myPlayer = null;
 let myCig = null;
-const remotePlayers = new Map(); // id -> { figure, cig }
-// 모든 cigGroup을 담배 상태 업데이트에 사용
-const allCigs = []; // { cig } 배열
+// 내 담배 상태
+let myBp = 0, myAl = 0, myPuffing = false, myPuffTimer = 0;
+
+const remotePlayers = new Map(); // id -> { figure, cig, bp, al, puffing, puffTimer }
 
 function addMyPlayer(x, z, ry) {
   myPlayer = makePlayer(x, z, ry);
   myCig = makeCigarette(true);
   myPlayer.add(myCig.cg);
-  allCigs.push(myCig);
 }
 
-function addRemotePlayer(id, x, z, ry) {
+function addRemotePlayer(id, x, z, ry, bp, al) {
   const figure = makePlayer(x, z, ry);
   const cig = makeCigarette(false);
   figure.add(cig.cg);
-  allCigs.push(cig);
-  remotePlayers.set(id, { figure, cig });
+  remotePlayers.set(id, { figure, cig, bp: bp || 0, al: al || 0, puffing: false, puffTimer: 0 });
 }
 
 function removeRemotePlayer(id) {
   const entry = remotePlayers.get(id);
   if (!entry) return;
   scene.remove(entry.figure);
-  const idx = allCigs.indexOf(entry.cig);
-  if (idx !== -1) allCigs.splice(idx, 1);
   remotePlayers.delete(id);
 }
 
-// ─── 상태 ─────────────────────────────────────────────────
-let burnProgress = 0;
-let ashLength    = 0;
-let puffing      = false;
-let puffTimer    = 0;
-
-// ─── 담배 상태 업데이트 ───────────────────────────────────
-function updateCigarette() {
-  const burnX   = TIP_X + burnProgress * PAPER_LEN;
+// ─── 담배 메쉬 업데이트 (개별) ────────────────────────────
+function updateCigMesh(c, bp, al, puffing) {
+  const burnX   = TIP_X + bp * PAPER_LEN;
   const paperLen = FILTER_ST_X - burnX;
   const paperCX  = (burnX + FILTER_ST_X) / 2;
-  const ash3d    = (ashLength / 55) * 0.28;
+  const ash3d    = (al / 55) * 0.28;
+  const t        = Date.now();
+  const idle     = 0.55 + Math.sin(t / 430) * 0.09;
+  const glow     = puffing ? 1.0 : idle;
 
-  const t = Date.now();
-  const idle = 0.55 + Math.sin(t / 430) * 0.09;
-  const glow = puffing ? 1.0 : idle;
-
-  for (const c of allCigs) {
-    // 종이
-    if (paperLen > 0.005) {
-      c.paper.visible = true;
-      c.paper.scale.y = paperLen;
-      c.paper.position.x = paperCX;
-    } else {
-      c.paper.visible = false;
-    }
-    // 재
-    if (ash3d > 0.008 && burnProgress > 0.005) {
-      c.ash.visible = true;
-      c.ash.scale.y = ash3d;
-      c.ash.position.x = burnX - ash3d / 2;
-      c.ash.rotation.z = -(Math.PI / 2) + (ash3d / 0.28) * 0.12;
-    } else {
-      c.ash.visible = false;
-    }
-    // 불씨
-    c.ember.position.x = burnX;
-    c.ember.material.emissiveIntensity = glow * 3.0;
-    if (c.tipTarget) c.tipTarget.position.x = burnX;
+  if (paperLen > 0.005) {
+    c.paper.visible = true;
+    c.paper.scale.y = paperLen;
+    c.paper.position.x = paperCX;
+  } else {
+    c.paper.visible = false;
   }
+  if (ash3d > 0.008 && bp > 0.005) {
+    c.ash.visible = true;
+    c.ash.scale.y = ash3d;
+    c.ash.position.x = burnX - ash3d / 2;
+    c.ash.rotation.z = -(Math.PI / 2) + (ash3d / 0.28) * 0.12;
+  } else {
+    c.ash.visible = false;
+  }
+  c.ember.position.x = burnX;
+  c.ember.material.emissiveIntensity = glow * 3.0;
+  if (c.tipTarget) c.tipTarget.position.x = burnX;
+  return { glow, burnX };
+}
 
-  // 불씨 조명 + 연기는 내 담배 기준
+function updateCigarette() {
+  // 내 담배
   if (myCig) {
-    emberLight.intensity = burnProgress < 0.99 ? glow * 1.4 : 0;
-    const ep = new THREE.Vector3();
-    myCig.ember.getWorldPosition(ep);
-    emberLight.position.copy(ep);
+    const { glow } = updateCigMesh(myCig, myBp, myAl, myPuffing);
+    emberLight.intensity = myBp < 0.99 ? glow * 1.4 : 0;
 
-    if (burnProgress < 0.99 && Math.random() < 0.55) {
-      spawnSmoke(ep.x, ep.y + 0.01, ep.z, 3);
+    if (myPlayer) {
+      emberLight.position.set(myPlayer.position.x, 0.92, myPlayer.position.z);
     }
+
+    if (myBp < 0.99 && Math.random() < 0.6) {
+      smokeFromPlayer(3);
+    }
+    if (myPuffTimer > 0 && --myPuffTimer === 0) myPuffing = false;
   }
 
-  if (puffTimer > 0 && --puffTimer === 0) puffing = false;
+  // 원격 플레이어 담배
+  for (const [, entry] of remotePlayers) {
+    updateCigMesh(entry.cig, entry.bp, entry.al, entry.puffing);
+    if (entry.puffTimer > 0 && --entry.puffTimer === 0) entry.puffing = false;
+  }
 }
 
 // ─── UI ───────────────────────────────────────────────────
 function updateUI() {
-  document.getElementById('pfill').style.width = `${burnProgress * 100}%`;
-  document.getElementById('ptext').textContent = `${Math.round(burnProgress * 100)}% 소모됨`;
-  document.getElementById('done-msg').style.display = burnProgress >= 0.99 ? 'block' : 'none';
+  document.getElementById('pfill').style.width = `${myBp * 100}%`;
+  document.getElementById('ptext').textContent = `${Math.round(myBp * 100)}% 소모됨`;
+  document.getElementById('done-msg').style.display = myBp >= 0.99 ? 'block' : 'none';
   document.getElementById('userCount').textContent = 1 + remotePlayers.size;
 }
 
@@ -503,15 +572,12 @@ function setConn(txt, cls) {
 function handle(msg) {
   if (msg.type === 'init') {
     myId = msg.id;
-    burnProgress = msg.burnProgress;
-    ashLength = msg.ashLength;
     addMyPlayer(msg.x, msg.z, msg.ry);
-    // 기존 유저 피규어 생성
-    for (const u of msg.users) addRemotePlayer(u.id, u.x, u.z, u.ry);
+    for (const u of msg.users) addRemotePlayer(u.id, u.x, u.z, u.ry, u.bp, u.al);
     updateUI();
   }
   if (msg.type === 'join') {
-    addRemotePlayer(msg.id, msg.x, msg.z, msg.ry);
+    addRemotePlayer(msg.id, msg.x, msg.z, msg.ry, 0, 0);
     updateUI();
   }
   if (msg.type === 'leave') {
@@ -527,29 +593,48 @@ function handle(msg) {
     }
   }
   if (msg.type === 'puff') {
-    burnProgress = msg.burnProgress;
-    ashLength = msg.ashLength;
-    puffing = true; puffTimer = 65;
-    if (myCig) {
-      const ep = new THREE.Vector3();
-      myCig.ember.getWorldPosition(ep);
-      spawnSmoke(ep.x, ep.y, ep.z, 45);
+    if (msg.id === myId) {
+      myBp = msg.bp; myAl = msg.al;
+      myPuffing = true; myPuffTimer = 65;
+      smokeFromPlayer(50);
+      updateUI();
+    } else {
+      const entry = remotePlayers.get(msg.id);
+      if (entry) { entry.bp = msg.bp; entry.al = msg.al; entry.puffing = true; entry.puffTimer = 65; }
     }
-    updateUI();
   }
   if (msg.type === 'tap') {
-    if (myCig) {
-      const ap = new THREE.Vector3();
-      myCig.ash.getWorldPosition(ap);
-      spawnAshDrop(ap.x, ap.y, ap.z);
+    if (msg.id === myId) {
+      if (myPlayer) spawnAshDrop(myPlayer.position.x, 0.9, myPlayer.position.z);
+      myAl = 0;
+      updateUI();
+    } else {
+      const entry = remotePlayers.get(msg.id);
+      if (entry) entry.al = 0;
     }
-    ashLength = 0;
-    updateUI();
+  }
+  if (msg.type === 'chat') {
+    const isMine = msg.id === myId;
+    const who = isMine ? '나' : `#${msg.id}`;
+    const div = document.createElement('div');
+    div.className = 'chat-msg' + (isMine ? ' mine' : '');
+    const span = document.createElement('span');
+    span.className = 'who';
+    span.textContent = who;
+    div.appendChild(span);
+    div.appendChild(document.createTextNode(msg.text));
+    const log = document.getElementById('chat-log');
+    log.appendChild(div);
+    while (log.children.length > 60) log.removeChild(log.firstChild);
+    log.scrollTop = log.scrollHeight;
   }
   if (msg.type === 'state') {
-    burnProgress = msg.burnProgress;
-    ashLength = msg.ashLength;
-    updateUI();
+    if (msg.id === myId) {
+      myBp = msg.bp; myAl = msg.al; updateUI();
+    } else {
+      const entry = remotePlayers.get(msg.id);
+      if (entry) { entry.bp = msg.bp; entry.al = msg.al; }
+    }
   }
 }
 
@@ -565,7 +650,7 @@ renderer.domElement.addEventListener('mousedown', e => {
 renderer.domElement.addEventListener('click', e => {
   const dx = e.clientX - mouseDownX, dy = e.clientY - mouseDownY;
   if (dx*dx + dy*dy > 36) return;
-  if (burnProgress >= 0.99 || !ws || ws.readyState !== 1 || !myCig) return;
+  if (myBp >= 0.99 || !ws || ws.readyState !== 1 || !myCig) return;
 
   mouse.x =  (e.clientX / innerWidth)  * 2 - 1;
   mouse.y = -(e.clientY / innerHeight) * 2 + 1;
@@ -576,19 +661,19 @@ renderer.domElement.addEventListener('click', e => {
   const hit = hits[0];
   if (hit.object.userData.type === 'filter') {
     ws.send(JSON.stringify({ type: 'puff' }));
-  } else if (hit.object.userData.type === 'tip' && ashLength > 3) {
+  } else if (hit.object.userData.type === 'tip' && myAl > 3) {
     ws.send(JSON.stringify({ type: 'tap' }));
   }
 });
 
 renderer.domElement.addEventListener('mousemove', e => {
-  if (burnProgress >= 0.99 || !myCig) { renderer.domElement.style.cursor = 'default'; return; }
+  if (myBp >= 0.99 || !myCig) { renderer.domElement.style.cursor = 'default'; return; }
   mouse.x =  (e.clientX / innerWidth)  * 2 - 1;
   mouse.y = -(e.clientY / innerHeight) * 2 + 1;
   raycaster.setFromCamera(mouse, camera);
   const hits = raycaster.intersectObjects([myCig.filterTarget, myCig.tipTarget], false);
   const onFilter = hits.some(h => h.object.userData.type === 'filter');
-  const onTip    = hits.some(h => h.object.userData.type === 'tip' && ashLength > 3);
+  const onTip    = hits.some(h => h.object.userData.type === 'tip' && myAl > 3);
   renderer.domElement.style.cursor = (onFilter || onTip) ? 'pointer' : 'default';
 });
 
@@ -596,19 +681,36 @@ document.getElementById('resetBtn').addEventListener('click', () => {
   if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'reset' }));
 });
 
+// ─── 채팅 입력 ────────────────────────────────────────────
+const chatInput = document.getElementById('chat-input');
+chatInput.addEventListener('keydown', e => {
+  e.stopPropagation();
+  if (e.key === 'Enter') {
+    const text = chatInput.value.trim();
+    if (text && ws && ws.readyState === 1) {
+      ws.send(JSON.stringify({ type: 'chat', text }));
+      chatInput.value = '';
+    }
+  }
+});
+
 // ─── 키보드 ───────────────────────────────────────────────
 const keys = {};
 document.addEventListener('keydown', e => {
+  if (document.activeElement === chatInput) return;
   keys[e.code] = true;
   if (['KeyW','KeyA','KeyS','KeyD','Space'].includes(e.code)) e.preventDefault();
   if (!ws || ws.readyState !== 1) return;
   if (e.code === 'Space') {
-    if (burnProgress < 0.99) ws.send(JSON.stringify({ type: 'puff' }));
+    if (myBp < 0.99) ws.send(JSON.stringify({ type: 'puff' }));
   } else if (e.code === 'KeyM') {
-    if (ashLength > 3) ws.send(JSON.stringify({ type: 'tap' }));
+    if (myAl > 3) ws.send(JSON.stringify({ type: 'tap' }));
   }
 });
-document.addEventListener('keyup', e => { keys[e.code] = false; });
+document.addEventListener('keyup', e => {
+  if (document.activeElement === chatInput) return;
+  keys[e.code] = false;
+});
 
 // ─── 이동 ─────────────────────────────────────────────────
 const _moveDir   = new THREE.Vector3();
@@ -630,8 +732,8 @@ function updatePlayerMove() {
   if (keys['KeyD']) { dx += _moveRight.x * speed; dz += _moveRight.z * speed; }
 
   if (dx !== 0 || dz !== 0) {
-    myPlayer.position.x += dx;
-    myPlayer.position.z += dz;
+    myPlayer.position.x = Math.max(-3.0, Math.min(3.0, myPlayer.position.x + dx));
+    myPlayer.position.z = Math.max(-3.0, Math.min(3.0, myPlayer.position.z + dz));
     myPlayer.rotation.y = Math.atan2(dx, dz);
 
     // 60fps 기준 약 6프레임마다 서버로 전송
@@ -654,7 +756,6 @@ function animate() {
   requestAnimationFrame(animate);
   updatePlayerMove();
   controls.update();
-  scene.updateMatrixWorld();
   updateCigarette();
   updateSmoke();
   updateAshDrop();
